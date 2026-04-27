@@ -26,8 +26,8 @@ NC='\033[0m' # No Color
 BOLD='\033[1m'
 
 # Configuration
-REPO_URL_SSH="git@github.com:NousResearch/hermes-agent.git"
-REPO_URL_HTTPS="https://github.com/NousResearch/hermes-agent.git"
+REPO_URL_SSH="${HERMES_REPO_URL_SSH:-git@github.com:NousResearch/hermes-agent.git}"
+REPO_URL_HTTPS="${HERMES_REPO_URL_HTTPS:-https://github.com/NousResearch/hermes-agent.git}"
 HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
 # INSTALL_DIR is resolved AFTER arg parsing and OS detection so we can pick an
 # FHS-style layout for root installs.  Track whether the user gave us an
@@ -41,6 +41,13 @@ else
 fi
 PYTHON_VERSION="3.11"
 NODE_VERSION="22"
+if [ -n "${HERMES_INSTALL_PROFILE:-}" ]; then
+    INSTALL_PROFILE="$HERMES_INSTALL_PROFILE"
+    INSTALL_PROFILE_EXPLICIT=true
+else
+    INSTALL_PROFILE=""
+    INSTALL_PROFILE_EXPLICIT=false
+fi
 
 # FHS-style root install layout (set by resolve_install_layout when applicable):
 #   code at /usr/local/lib/hermes-agent, command at /usr/local/bin/hermes,
@@ -77,6 +84,11 @@ while [[ $# -gt 0 ]]; do
             BRANCH="$2"
             shift 2
             ;;
+        --profile)
+            INSTALL_PROFILE="$2"
+            INSTALL_PROFILE_EXPLICIT=true
+            shift 2
+            ;;
         --dir)
             INSTALL_DIR="$2"
             INSTALL_DIR_EXPLICIT=true
@@ -95,6 +107,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --no-venv      Don't create virtual environment"
             echo "  --skip-setup   Skip interactive setup wizard"
             echo "  --branch NAME  Git branch to install (default: main)"
+            echo "  --profile NAME Install profile: full or lite"
             echo "  --dir PATH     Installation directory"
             echo "                   default (non-root):  ~/.hermes/hermes-agent"
             echo "                   default (root, Linux): /usr/local/lib/hermes-agent"
@@ -109,6 +122,10 @@ while [[ $# -gt 0 ]]; do
             echo "  (default /root/.hermes).  This keeps Docker bind-mounted volumes"
             echo "  small and ensures the command is on PATH for all shells."
             echo "  Existing installs at \$HERMES_HOME/hermes-agent are preserved in-place."
+            echo ""
+            echo "Profiles:"
+            echo "  full  - installs the full .[all] feature set"
+            echo "  lite  - installs a lean server/dashboard bundle tuned for ARM boards and low-resource hosts"
             exit 0
             ;;
         *)
@@ -237,6 +254,50 @@ resolve_install_layout() {
 
     # Default: non-root, non-Termux → legacy user-scoped layout.
     INSTALL_DIR="$HERMES_HOME/hermes-agent"
+}
+
+resolve_install_profile() {
+    if [ "$DISTRO" = "termux" ]; then
+        INSTALL_PROFILE="termux"
+        return 0
+    fi
+
+    if [ -n "$INSTALL_PROFILE" ]; then
+        case "$INSTALL_PROFILE" in
+            full|lite) ;;
+            *)
+                log_error "Unknown install profile: $INSTALL_PROFILE"
+                log_info "Supported profiles: full, lite"
+                exit 1
+                ;;
+        esac
+        log_info "Install profile: $INSTALL_PROFILE (explicit)"
+        return 0
+    fi
+
+    case "$(uname -m)" in
+        aarch64|arm64|armv7l)
+            if [ "$OS" = "linux" ]; then
+                INSTALL_PROFILE="lite"
+            else
+                INSTALL_PROFILE="full"
+            fi
+            ;;
+        *) INSTALL_PROFILE="full" ;;
+    esac
+
+    log_info "Install profile: $INSTALL_PROFILE (auto)"
+}
+
+get_install_spec() {
+    case "$INSTALL_PROFILE" in
+        lite)
+            echo ".[web,cron,cli,pty,mcp,honcho,acp]"
+            ;;
+        *)
+            echo ".[all]"
+            ;;
+    esac
 }
 
 get_command_link_dir() {
@@ -467,6 +528,12 @@ check_git() {
 }
 
 check_node() {
+    if [ "$INSTALL_PROFILE" = "lite" ]; then
+        log_info "Skipping Node.js auto-install for lite profile"
+        HAS_NODE=false
+        return 0
+    fi
+
     log_info "Checking Node.js (for browser tools)..."
 
     if command -v node &> /dev/null; then
@@ -617,13 +684,17 @@ install_system_packages() {
         need_ripgrep=true
     fi
 
-    log_info "Checking ffmpeg (TTS voice messages)..."
-    if command -v ffmpeg &> /dev/null; then
-        local ffmpeg_ver=$(ffmpeg -version 2>/dev/null | head -1 | awk '{print $3}')
-        log_success "ffmpeg $ffmpeg_ver found"
-        HAS_FFMPEG=true
+    if [ "$INSTALL_PROFILE" = "full" ] || [ "$DISTRO" = "termux" ]; then
+        log_info "Checking ffmpeg (TTS voice messages)..."
+        if command -v ffmpeg &> /dev/null; then
+            local ffmpeg_ver=$(ffmpeg -version 2>/dev/null | head -1 | awk '{print $3}')
+            log_success "ffmpeg $ffmpeg_ver found"
+            HAS_FFMPEG=true
+        else
+            need_ffmpeg=true
+        fi
     else
-        need_ffmpeg=true
+        log_info "Skipping ffmpeg install check for lite profile"
     fi
 
     # Termux always needs the Android build toolchain for the tested pip path,
@@ -984,17 +1055,20 @@ install_deps() {
         fi
     fi
 
-    # Install the main package in editable mode with all extras.
-    # Try [all] first, fall back to base install if extras have issues.
+    local install_spec
+    install_spec="$(get_install_spec)"
+
+    # Install the selected package profile. Try the chosen extra set first,
+    # fall back to base install if optional extras have issues.
     ALL_INSTALL_LOG=$(mktemp)
-    if ! $UV_CMD pip install -e ".[all]" 2>"$ALL_INSTALL_LOG"; then
-        log_warn "Full install (.[all]) failed, trying base install..."
+    if ! $UV_CMD pip install -e "$install_spec" 2>"$ALL_INSTALL_LOG"; then
+        log_warn "Profile install ($install_spec) failed, trying base install..."
         log_info "Reason: $(tail -5 "$ALL_INSTALL_LOG" | head -3)"
         rm -f "$ALL_INSTALL_LOG"
         if ! $UV_CMD pip install -e "."; then
             log_error "Package installation failed."
             log_info "Check that build tools are installed: sudo apt install build-essential python3-dev"
-            log_info "Then re-run: cd $INSTALL_DIR && uv pip install -e '.[all]'"
+            log_info "Then re-run: cd $INSTALL_DIR && uv pip install -e '$install_spec'"
             exit 1
         fi
     else
@@ -1033,7 +1107,7 @@ setup_path() {
         if [ "$DISTRO" = "termux" ]; then
             log_info "Try: cd $INSTALL_DIR && python -m pip install -e '.[termux]' -c constraints-termux.txt"
         else
-            log_info "Try: cd $INSTALL_DIR && uv pip install -e '.[all]'"
+            log_info "Try: cd $INSTALL_DIR && uv pip install -e '$(get_install_spec)'"
         fi
         return 0
     fi
@@ -1229,6 +1303,12 @@ SOUL_EOF
 }
 
 install_node_deps() {
+    if [ "$INSTALL_PROFILE" = "lite" ]; then
+        log_info "Skipping browser/TUI Node.js dependencies for lite profile"
+        log_info "Run 'npm install' later if you explicitly need browser automation or hermes --tui"
+        return 0
+    fi
+
     if [ "$HAS_NODE" = false ]; then
         log_info "Skipping Node.js dependencies (Node not installed)"
         return 0
@@ -1498,8 +1578,15 @@ print_success() {
         echo ""
     fi
 
-    # Show Node.js warning if auto-install failed
-    if [ "$HAS_NODE" = false ]; then
+    # Show profile-specific Node.js guidance
+    if [ "$INSTALL_PROFILE" = "lite" ]; then
+        echo -e "${YELLOW}"
+        echo "Note: lite profile intentionally skips automatic Node.js/browser/TUI setup."
+        echo "If you later need browser automation or hermes --tui, install Node.js and then run:"
+        echo "  cd $INSTALL_DIR && npm install"
+        echo "  cd $INSTALL_DIR/ui-tui && npm install"
+        echo -e "${NC}"
+    elif [ "$HAS_NODE" = false ]; then
         echo -e "${YELLOW}"
         echo "Note: Node.js could not be installed automatically."
         echo "Browser tools need Node.js. Install manually:"
@@ -1534,6 +1621,7 @@ main() {
 
     detect_os
     resolve_install_layout
+    resolve_install_profile
     install_uv
     check_python
     check_git

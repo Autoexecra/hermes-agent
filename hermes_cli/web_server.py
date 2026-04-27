@@ -22,6 +22,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -1909,6 +1910,217 @@ async def cancel_oauth_session(session_id: str, request: Request):
     if sess is None:
         return {"ok": False, "message": "session not found"}
     return {"ok": True, "session_id": session_id}
+
+
+# ---------------------------------------------------------------------------
+# Dashboard web-session chat endpoints
+# ---------------------------------------------------------------------------
+
+_dashboard_chat_runs: Dict[str, Dict[str, Any]] = {}
+_dashboard_chat_runs_lock = threading.Lock()
+
+
+class DashboardChatSessionCreate(BaseModel):
+    title: Optional[str] = None
+
+
+class DashboardChatMessageCreate(BaseModel):
+    message: str
+
+
+def _resolve_dashboard_agent_kwargs(session_id: str) -> Dict[str, Any]:
+    """Build an AIAgent config for dashboard-driven web chat sessions."""
+    config = load_config()
+    model_cfg = config.get("model", "")
+
+    kwargs: Dict[str, Any] = {
+        "session_id": session_id,
+        "platform": "dashboard",
+        "quiet_mode": True,
+        "persist_session": True,
+    }
+
+    if isinstance(model_cfg, dict):
+        model_name = model_cfg.get("default") or model_cfg.get("name") or ""
+        if model_name:
+            kwargs["model"] = model_name
+        provider = model_cfg.get("provider")
+        if provider:
+            kwargs["provider"] = provider
+        base_url = model_cfg.get("base_url")
+        if base_url:
+            kwargs["base_url"] = base_url
+        api_mode = model_cfg.get("api_mode")
+        if api_mode:
+            kwargs["api_mode"] = api_mode
+    elif model_cfg:
+        kwargs["model"] = str(model_cfg)
+
+    return kwargs
+
+
+def _get_dashboard_chat_state(session_id: str) -> Dict[str, Any]:
+    with _dashboard_chat_runs_lock:
+        state = _dashboard_chat_runs.get(session_id)
+        if not state:
+            return {
+                "session_id": session_id,
+                "running": False,
+                "error": None,
+                "updated_at": None,
+            }
+        return {
+            "session_id": session_id,
+            "running": bool(state.get("running")),
+            "error": state.get("error"),
+            "updated_at": state.get("updated_at"),
+        }
+
+
+def _set_dashboard_chat_state(session_id: str, **updates: Any) -> Dict[str, Any]:
+    with _dashboard_chat_runs_lock:
+        state = _dashboard_chat_runs.setdefault(
+            session_id,
+            {"running": False, "error": None, "updated_at": None},
+        )
+        state.update(updates)
+        return dict(state)
+
+
+def _dashboard_chat_worker(session_id: str, user_message: str) -> None:
+    _set_dashboard_chat_state(
+        session_id,
+        running=True,
+        error=None,
+        updated_at=time.time(),
+    )
+
+    try:
+        from hermes_state import SessionDB
+        from run_agent import AIAgent
+
+        db = SessionDB()
+        try:
+            conversation_history = db.get_messages_as_conversation(session_id)
+            agent = AIAgent(
+                **_resolve_dashboard_agent_kwargs(session_id),
+                session_db=db,
+            )
+            result = agent.run_conversation(
+                user_message=user_message,
+                conversation_history=conversation_history,
+                task_id=session_id,
+                persist_user_message=user_message,
+            )
+        finally:
+            db.close()
+
+        failure = result.get("error")
+        if not failure and result.get("failed"):
+            failure = result.get("final_response") or "Dashboard chat turn failed"
+
+        _set_dashboard_chat_state(
+            session_id,
+            running=False,
+            error=failure,
+            updated_at=time.time(),
+        )
+    except Exception as exc:
+        _log.exception("dashboard chat worker failed for %s", session_id)
+        _set_dashboard_chat_state(
+            session_id,
+            running=False,
+            error=str(exc),
+            updated_at=time.time(),
+        )
+
+
+@app.post("/api/chat/sessions")
+async def create_dashboard_chat_session(body: DashboardChatSessionCreate):
+    from hermes_state import SessionDB
+
+    session_id = f"dashboard-{uuid.uuid4().hex[:12]}"
+    runtime = _resolve_dashboard_agent_kwargs(session_id)
+    model_name = runtime.get("model")
+    db = SessionDB()
+    try:
+        db.create_session(
+            session_id=session_id,
+            source="dashboard",
+            model=model_name,
+        )
+        if body.title:
+            try:
+                db.set_session_title(session_id, body.title)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+        session = db._get_session_rich_row(session_id)
+    finally:
+        db.close()
+
+    _set_dashboard_chat_state(
+        session_id,
+        running=False,
+        error=None,
+        updated_at=time.time(),
+    )
+    if session is None:
+        raise HTTPException(status_code=500, detail="Failed to create session")
+    session["is_active"] = False
+    return {"session": session}
+
+
+@app.get("/api/chat/sessions/{session_id}/status")
+async def get_dashboard_chat_status(session_id: str):
+    from hermes_state import SessionDB
+
+    db = SessionDB()
+    try:
+        sid = db.resolve_session_id(session_id)
+        if not sid:
+            raise HTTPException(status_code=404, detail="Session not found")
+    finally:
+        db.close()
+
+    return _get_dashboard_chat_state(sid)
+
+
+@app.post("/api/chat/sessions/{session_id}/messages")
+async def create_dashboard_chat_message(
+    session_id: str,
+    body: DashboardChatMessageCreate,
+):
+    message = (body.message or "").strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="Message is required")
+
+    from hermes_state import SessionDB
+
+    db = SessionDB()
+    try:
+        sid = db.resolve_session_id(session_id)
+        if not sid:
+            raise HTTPException(status_code=404, detail="Session not found")
+    finally:
+        db.close()
+
+    current_state = _get_dashboard_chat_state(sid)
+    if current_state.get("running"):
+        raise HTTPException(status_code=409, detail="Session is already running")
+
+    worker = threading.Thread(
+        target=_dashboard_chat_worker,
+        args=(sid, message),
+        daemon=True,
+        name=f"dashboard-chat-{sid[:8]}",
+    )
+    worker.start()
+
+    return {
+        "ok": True,
+        "session_id": sid,
+        "status": _get_dashboard_chat_state(sid),
+    }
 
 
 # ---------------------------------------------------------------------------

@@ -75,6 +75,7 @@ export const zh: Translations = {
       logs: "日志",
       sessions: "会话",
       skills: "技能",
+      webSessions: "网页会话",
     },
     modelToolsSheetSubtitle: "与工具",
     modelToolsSheetTitle: "模型",
@@ -142,6 +143,22 @@ export const zh: Translations = {
       system: "系统",
       tool: "工具",
     },
+  },
+
+  webSessions: {
+    title: "网页会话",
+    newSession: "新建会话",
+    recentSessions: "最近会话",
+    emptyState: "尚未选择网页会话",
+    emptyHint: "先创建一个会话，然后输入任务，Hermes 会在这里执行。",
+    createFirst: "创建第一个网页会话",
+    inputPlaceholder: "输入你希望 Hermes 执行的任务...",
+    send: "发送",
+    sending: "发送中...",
+    running: "执行中",
+    idle: "空闲",
+    failed: "失败",
+    noMessages: "暂无消息。发送第一条任务开始这个会话。",
   },
 
   analytics: {

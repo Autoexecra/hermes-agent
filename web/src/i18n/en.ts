@@ -76,6 +76,7 @@ export const en: Translations = {
       logs: "Logs",
       sessions: "Sessions",
       skills: "Skills",
+      webSessions: "Web Sessions",
     },
     modelToolsSheetSubtitle: "& tools",
     modelToolsSheetTitle: "Model",
@@ -144,6 +145,22 @@ export const en: Translations = {
       system: "System",
       tool: "Tool",
     },
+  },
+
+  webSessions: {
+    title: "Web Sessions",
+    newSession: "New Session",
+    recentSessions: "Recent Sessions",
+    emptyState: "No web session selected",
+    emptyHint: "Create a session, type a task, and Hermes will run it here.",
+    createFirst: "Create your first web session",
+    inputPlaceholder: "Describe the task you want Hermes to execute...",
+    send: "Send",
+    sending: "Sending...",
+    running: "Running",
+    idle: "Idle",
+    failed: "Failed",
+    noMessages: "No messages yet. Send the first task to start this session.",
   },
 
   analytics: {

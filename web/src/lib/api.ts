@@ -136,6 +136,26 @@ export const api = {
   searchSessions: (q: string) =>
     fetchJSON<SessionSearchResponse>(`/api/sessions/search?q=${encodeURIComponent(q)}`),
 
+  createDashboardSession: (title?: string) =>
+    fetchJSON<DashboardSessionCreateResponse>("/api/chat/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title }),
+    }),
+  getDashboardChatStatus: (id: string) =>
+    fetchJSON<DashboardChatSessionStatus>(
+      `/api/chat/sessions/${encodeURIComponent(id)}/status`,
+    ),
+  sendDashboardMessage: (id: string, message: string) =>
+    fetchJSON<DashboardChatMessageResponse>(
+      `/api/chat/sessions/${encodeURIComponent(id)}/messages`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message }),
+      },
+    ),
+
   // OAuth provider management
   getOAuthProviders: () =>
     fetchJSON<OAuthProvidersResponse>("/api/providers/oauth"),
@@ -307,6 +327,23 @@ export interface SessionMessage {
 export interface SessionMessagesResponse {
   session_id: string;
   messages: SessionMessage[];
+}
+
+export interface DashboardChatSessionStatus {
+  session_id: string;
+  running: boolean;
+  error: string | null;
+  updated_at: number | null;
+}
+
+export interface DashboardSessionCreateResponse {
+  session: SessionInfo;
+}
+
+export interface DashboardChatMessageResponse {
+  ok: boolean;
+  session_id: string;
+  status: DashboardChatSessionStatus;
 }
 
 export interface LogsResponse {

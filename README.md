@@ -35,6 +35,22 @@ curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scri
 
 Works on Linux, macOS, WSL2, and Android via Termux. The installer handles the platform-specific setup for you.
 
+For ARM boards and low-resource Linux hosts, use the lighter profile:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash -s -- --profile lite
+```
+
+`--profile lite` installs the dashboard/CLI/server feature set without the heaviest optional extras and skips automatic browser/TUI Node setup.
+
+To install from a fork or non-default branch, point the installer at that repository and branch explicitly:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Autoexecra/hermes-agent/feat/dashboard-chat-sessions/scripts/install.sh \
+  | HERMES_REPO_URL_HTTPS=https://github.com/Autoexecra/hermes-agent.git \
+    bash -s -- --branch feat/dashboard-chat-sessions --profile lite
+```
+
 > **Android / Termux:** The tested manual path is documented in the [Termux guide](https://hermes-agent.nousresearch.com/docs/getting-started/termux). On Termux, Hermes installs a curated `.[termux]` extra because the full `.[all]` extra currently pulls Android-incompatible voice dependencies.
 >
 > **Windows:** Native Windows is not supported. Please install [WSL2](https://learn.microsoft.com/en-us/windows/wsl/install) and run the command above.

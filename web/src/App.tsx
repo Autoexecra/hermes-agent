@@ -59,6 +59,7 @@ import AnalyticsPage from "@/pages/AnalyticsPage";
 import CronPage from "@/pages/CronPage";
 import SkillsPage from "@/pages/SkillsPage";
 import ChatPage from "@/pages/ChatPage";
+import WebSessionsPage from "@/pages/WebSessionsPage";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import { ThemeSwitcher } from "@/components/ThemeSwitcher";
 import { useI18n } from "@/i18n";
@@ -78,9 +79,17 @@ const CHAT_NAV_ITEM: NavItem = {
   icon: Terminal,
 };
 
+const WEB_SESSIONS_NAV_ITEM: NavItem = {
+  path: "/web-sessions",
+  labelKey: "webSessions",
+  label: "Web Sessions",
+  icon: Sparkles,
+};
+
 /** Built-in routes except /chat (only with `hermes dashboard --tui`). */
 const BUILTIN_ROUTES_CORE: Record<string, ComponentType> = {
   "/": RootRedirect,
+  "/web-sessions": WebSessionsPage,
   "/sessions": SessionsPage,
   "/analytics": AnalyticsPage,
   "/logs": LogsPage,
@@ -259,7 +268,9 @@ export default function App() {
 
   const builtinNav = useMemo(
     () =>
-      embeddedChat ? [CHAT_NAV_ITEM, ...BUILTIN_NAV_REST] : BUILTIN_NAV_REST,
+      embeddedChat
+        ? [CHAT_NAV_ITEM, WEB_SESSIONS_NAV_ITEM, ...BUILTIN_NAV_REST]
+        : [WEB_SESSIONS_NAV_ITEM, ...BUILTIN_NAV_REST],
     [embeddedChat],
   );
 

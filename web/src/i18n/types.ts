@@ -76,6 +76,7 @@ export interface Translations {
       logs: string;
       sessions: string;
       skills: string;
+      webSessions: string;
     };
     modelToolsSheetSubtitle: string;
     modelToolsSheetTitle: string;
@@ -145,6 +146,22 @@ export interface Translations {
       system: string;
       tool: string;
     };
+  };
+
+  webSessions: {
+    title: string;
+    newSession: string;
+    recentSessions: string;
+    emptyState: string;
+    emptyHint: string;
+    createFirst: string;
+    inputPlaceholder: string;
+    send: string;
+    sending: string;
+    running: string;
+    idle: string;
+    failed: string;
+    noMessages: string;
   };
 
   // ── Analytics page ──
