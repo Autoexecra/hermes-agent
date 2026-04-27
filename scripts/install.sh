@@ -1680,7 +1680,7 @@ print_success() {
         echo -e "${YELLOW}⚡ 'hermes' was linked into $(get_command_link_display_dir), which is already on PATH in Termux.${NC}"
         echo ""
     elif [ "$ROOT_FHS_LAYOUT" = true ]; then
-        echo -e "${YELLOW}⚡ 'hermes' was linked into /usr/local/bin and is ready to use — no shell reload needed.${NC}"
+        echo -e "${YELLOW}⚡ 'hermes' was installed system-wide and is ready to use — no shell reload needed.${NC}"
         echo ""
     else
         echo -e "${YELLOW}⚡ Reload your shell to use 'hermes' command:${NC}"
@@ -1723,11 +1723,23 @@ print_success() {
         echo -e "${YELLOW}"
         echo "Note: ripgrep (rg) was not found. File search will use"
         echo "grep as a fallback. For faster search in large codebases,"
-        if [ "$DISTRO" = "termux" ]; then
-            echo "install ripgrep: pkg install ripgrep"
-        else
-            echo "install ripgrep: sudo apt install ripgrep (or brew install ripgrep)"
-        fi
+        case "$DISTRO" in
+            termux)
+                echo "install ripgrep: pkg install ripgrep"
+                ;;
+            fedora|rhel|centos|rocky|alma|ol|openeuler)
+                echo "install ripgrep: sudo dnf install ripgrep"
+                ;;
+            arch)
+                echo "install ripgrep: sudo pacman -S ripgrep"
+                ;;
+            macos)
+                echo "install ripgrep: brew install ripgrep"
+                ;;
+            *)
+                echo "install ripgrep: sudo apt install ripgrep"
+                ;;
+        esac
         echo -e "${NC}"
     fi
 }
