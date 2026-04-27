@@ -71,6 +71,14 @@ def _system_package_install_cmd(pkg: str) -> str:
         return f"pkg install {pkg}"
     if sys.platform == "darwin":
         return f"brew install {pkg}"
+    if shutil.which("dnf"):
+        return f"sudo dnf install {pkg}"
+    if shutil.which("yum"):
+        return f"sudo yum install {pkg}"
+    if shutil.which("zypper"):
+        return f"sudo zypper install {pkg}"
+    if shutil.which("pacman"):
+        return f"sudo pacman -S {pkg}"
     return f"sudo apt install {pkg}"
 
 
@@ -655,12 +663,24 @@ def run_doctor(args):
         _prefix = os.environ.get("PREFIX", "")
         _is_termux_env = bool(os.environ.get("TERMUX_VERSION")) or "com.termux/files/usr" in _prefix
         if _is_termux_env and _prefix:
-            _cmd_link_dir = Path(_prefix) / "bin"
-            _cmd_link_display = "$PREFIX/bin"
+            _cmd_candidates = [
+                (Path(_prefix) / "bin", "$PREFIX/bin"),
+            ]
         else:
-            _cmd_link_dir = Path.home() / ".local" / "bin"
-            _cmd_link_display = "~/.local/bin"
-        _cmd_link = _cmd_link_dir / "hermes"
+            _cmd_candidates = []
+            _is_fhs_install = str(PROJECT_ROOT).startswith("/usr/local/lib/hermes-agent")
+            try:
+                _is_root = os.geteuid() == 0
+            except AttributeError:
+                _is_root = False
+
+            if _is_fhs_install or _is_root:
+                _cmd_candidates.extend([
+                    (Path("/usr/local/bin"), "/usr/local/bin"),
+                    (Path("/usr/bin"), "/usr/bin"),
+                ])
+
+            _cmd_candidates.append((Path.home() / ".local" / "bin", "~/.local/bin"))
 
         if _venv_bin is None:
             check_warn(
@@ -673,48 +693,50 @@ def run_doctor(args):
         else:
             check_ok(f"Venv entry point exists ({_venv_bin.relative_to(PROJECT_ROOT)})")
 
-            # Check the symlink at the command link location
-            if _cmd_link.is_symlink():
-                _target = _cmd_link.resolve()
-                _expected = _venv_bin.resolve()
-                if _target == _expected:
-                    check_ok(f"{_cmd_link_display}/hermes → correct target")
-                else:
+            _expected = _venv_bin.resolve()
+            _found_correct = False
+            _first_cmd_link_dir, _first_cmd_link_display = _cmd_candidates[0]
+            _first_cmd_link = _first_cmd_link_dir / "hermes"
+
+            for _cmd_link_dir, _cmd_link_display in _cmd_candidates:
+                _cmd_link = _cmd_link_dir / "hermes"
+                if _cmd_link.is_symlink():
+                    _target = _cmd_link.resolve()
+                    if _target == _expected:
+                        check_ok(f"{_cmd_link_display}/hermes → correct target")
+                        _found_correct = True
+                        break
                     check_warn(
                         f"{_cmd_link_display}/hermes points to wrong target",
                         f"(→ {_target}, expected → {_expected})"
                     )
-                    if should_fix:
-                        _cmd_link.unlink()
-                        _cmd_link.symlink_to(_venv_bin)
-                        check_ok(f"Fixed symlink: {_cmd_link_display}/hermes → {_venv_bin}")
-                        fixed_count += 1
-                    else:
-                        issues.append(f"Broken symlink at {_cmd_link_display}/hermes — run 'hermes doctor --fix'")
-            elif _cmd_link.exists():
-                # It's a regular file, not a symlink — possibly a wrapper script
-                check_ok(f"{_cmd_link_display}/hermes exists (non-symlink)")
-            else:
+                elif _cmd_link.exists():
+                    check_ok(f"{_cmd_link_display}/hermes exists (non-symlink)")
+                    _found_correct = True
+                    break
+
+            if not _found_correct:
                 check_fail(
-                    f"{_cmd_link_display}/hermes not found",
+                    f"{_first_cmd_link_display}/hermes not found",
                     "(hermes command may not work outside the venv)"
                 )
                 if should_fix:
-                    _cmd_link_dir.mkdir(parents=True, exist_ok=True)
-                    _cmd_link.symlink_to(_venv_bin)
-                    check_ok(f"Created symlink: {_cmd_link_display}/hermes → {_venv_bin}")
+                    _first_cmd_link_dir.mkdir(parents=True, exist_ok=True)
+                    if _first_cmd_link.exists() or _first_cmd_link.is_symlink():
+                        _first_cmd_link.unlink()
+                    _first_cmd_link.symlink_to(_venv_bin)
+                    check_ok(f"Created symlink: {_first_cmd_link_display}/hermes → {_venv_bin}")
                     fixed_count += 1
 
-                    # Check if the link dir is on PATH
                     _path_dirs = os.environ.get("PATH", "").split(os.pathsep)
-                    if str(_cmd_link_dir) not in _path_dirs:
+                    if str(_first_cmd_link_dir) not in _path_dirs:
                         check_warn(
-                            f"{_cmd_link_display} is not on your PATH",
-                            "(add it to your shell config: export PATH=\"$HOME/.local/bin:$PATH\")"
+                            f"{_first_cmd_link_display} is not on your PATH",
+                            f"(add it to your shell config: export PATH=\"{_first_cmd_link_dir}:$PATH\")"
                         )
-                        manual_issues.append(f"Add {_cmd_link_display} to your PATH")
+                        manual_issues.append(f"Add {_first_cmd_link_display} to your PATH")
                 else:
-                    issues.append(f"Missing {_cmd_link_display}/hermes symlink — run 'hermes doctor --fix'")
+                    issues.append(f"Missing {_first_cmd_link_display}/hermes symlink — run 'hermes doctor --fix'")
 
     # =========================================================================
     # Check: External tools

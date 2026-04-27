@@ -28,6 +28,7 @@ BOLD='\033[1m'
 # Configuration
 REPO_URL_SSH="${HERMES_REPO_URL_SSH:-git@github.com:NousResearch/hermes-agent.git}"
 REPO_URL_HTTPS="${HERMES_REPO_URL_HTTPS:-https://github.com/NousResearch/hermes-agent.git}"
+REPO_ARCHIVE_URL="${HERMES_REPO_ARCHIVE_URL:-}"
 HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
 # INSTALL_DIR is resolved AFTER arg parsing and OS detection so we can pick an
 # FHS-style layout for root installs.  Track whether the user gave us an
@@ -54,6 +55,7 @@ fi
 #   data still at /root/.hermes (HERMES_HOME).  Matches Claude Code / Codex CLI
 #   and keeps Docker bind-mounted /root/ volumes lean.
 ROOT_FHS_LAYOUT=false
+ORIGINAL_PATH="${PATH:-}"
 
 # Options
 USE_VENV=true
@@ -496,6 +498,11 @@ check_git() {
         fi
     fi
 
+    if repo_archive_url >/dev/null 2>&1; then
+        log_warn "Git not available — fresh installs will use a GitHub source archive fallback"
+        return 0
+    fi
+
     log_info "Please install Git:"
 
     case "$OS" in
@@ -504,7 +511,7 @@ check_git() {
                 ubuntu|debian)
                     log_info "  sudo apt update && sudo apt install git"
                     ;;
-                fedora)
+                fedora|rhel|centos|rocky|alma|ol|openeuler)
                     log_info "  sudo dnf install git"
                     ;;
                 arch)
@@ -525,6 +532,79 @@ check_git() {
     esac
 
     exit 1
+}
+
+repo_archive_url() {
+    if [ -n "$REPO_ARCHIVE_URL" ]; then
+        echo "$REPO_ARCHIVE_URL"
+        return 0
+    fi
+
+    local repo_path=""
+
+    case "$REPO_URL_HTTPS" in
+        https://github.com/*)
+            repo_path="${REPO_URL_HTTPS#https://github.com/}"
+            ;;
+    esac
+
+    if [ -z "$repo_path" ]; then
+        case "$REPO_URL_SSH" in
+            git@github.com:*)
+                repo_path="${REPO_URL_SSH#git@github.com:}"
+                ;;
+        esac
+    fi
+
+    if [ -z "$repo_path" ]; then
+        return 1
+    fi
+
+    repo_path="${repo_path%.git}"
+    echo "https://codeload.github.com/${repo_path}/tar.gz/refs/heads/${BRANCH}"
+}
+
+download_repo_archive() {
+    local archive_url
+    if ! archive_url="$(repo_archive_url)"; then
+        log_error "No GitHub archive URL available for repository download fallback"
+        return 1
+    fi
+
+    local tmp_dir
+    local archive_path
+    local extracted_dir
+
+    tmp_dir=$(mktemp -d)
+    archive_path="$tmp_dir/source.tar.gz"
+
+    log_info "Downloading source archive..."
+    if ! curl -fsSL "$archive_url" -o "$archive_path"; then
+        log_error "Failed to download source archive"
+        rm -rf "$tmp_dir"
+        return 1
+    fi
+
+    log_info "Extracting source archive..."
+    if ! tar xzf "$archive_path" -C "$tmp_dir"; then
+        log_error "Failed to extract source archive"
+        rm -rf "$tmp_dir"
+        return 1
+    fi
+
+    extracted_dir=$(find "$tmp_dir" -mindepth 1 -maxdepth 1 -type d | head -1)
+    if [ -z "$extracted_dir" ] || [ ! -d "$extracted_dir" ]; then
+        log_error "Could not locate extracted source directory"
+        rm -rf "$tmp_dir"
+        return 1
+    fi
+
+    mkdir -p "$(dirname "$INSTALL_DIR")"
+    mv "$extracted_dir" "$INSTALL_DIR"
+    rm -rf "$tmp_dir"
+
+    log_success "Downloaded source archive"
+    return 0
 }
 
 check_node() {
@@ -726,6 +806,18 @@ install_system_packages() {
         return 0
     fi
 
+    if [ "$INSTALL_PROFILE" = "lite" ]; then
+        if [ "$need_ripgrep" = true ]; then
+            log_warn "ripgrep not installed; lite profile will continue with grep fallback"
+            show_manual_install_hint "ripgrep"
+        fi
+        if [ "$need_ffmpeg" = true ]; then
+            log_warn "ffmpeg not installed; lite profile will continue without voice-message support"
+            show_manual_install_hint "ffmpeg"
+        fi
+        return 0
+    fi
+
     # Build a human-readable description + package list
     local desc_parts=()
     local pkgs=()
@@ -759,7 +851,7 @@ install_system_packages() {
     local pkg_install=""
     case "$DISTRO" in
         ubuntu|debian) pkg_install="apt install -y"   ;;
-        fedora)        pkg_install="dnf install -y"   ;;
+        fedora|rhel|centos|rocky|alma|ol|openeuler) pkg_install="dnf install -y"   ;;
         arch)          pkg_install="pacman -S --noconfirm" ;;
     esac
 
@@ -849,7 +941,7 @@ show_manual_install_hint() {
         linux)
             case "$DISTRO" in
                 ubuntu|debian) log_info "  sudo apt install $pkg" ;;
-                fedora)        log_info "  sudo dnf install $pkg" ;;
+                fedora|rhel|centos|rocky|alma|ol|openeuler) log_info "  sudo dnf install $pkg" ;;
                 arch)          log_info "  sudo pacman -S $pkg"   ;;
                 *)             log_info "  Use your package manager or visit the project homepage" ;;
             esac
@@ -870,6 +962,12 @@ clone_repo() {
 
     if [ -d "$INSTALL_DIR" ]; then
         if [ -d "$INSTALL_DIR/.git" ]; then
+            if ! command -v git >/dev/null 2>&1; then
+                log_error "Git is required to update an existing git-based installation"
+                log_info "Install git or remove $INSTALL_DIR and run the installer again"
+                exit 1
+            fi
+
             log_info "Existing installation found, updating..."
             cd "$INSTALL_DIR"
 
@@ -923,6 +1021,18 @@ clone_repo() {
             exit 1
         fi
     else
+        if ! command -v git >/dev/null 2>&1; then
+            log_warn "Git not found, using source archive fallback..."
+            if download_repo_archive; then
+                cd "$INSTALL_DIR"
+                log_success "Repository ready"
+                return 0
+            fi
+
+            log_error "Failed to download repository source archive"
+            exit 1
+        fi
+
         # Try SSH first (for private repo access), fall back to HTTPS
         # GIT_SSH_COMMAND disables interactive prompts and sets a short timeout
         # so SSH fails fast instead of hanging when no key is configured.
@@ -935,6 +1045,8 @@ clone_repo() {
             log_info "SSH failed, trying HTTPS..."
             if git clone --branch "$BRANCH" "$REPO_URL_HTTPS" "$INSTALL_DIR"; then
                 log_success "Cloned via HTTPS"
+            elif download_repo_archive; then
+                log_success "Fell back to source archive download"
             else
                 log_error "Failed to clone repository"
                 exit 1
@@ -1137,6 +1249,14 @@ setup_path() {
     # fall back to writing a PATH guard into /root/.bashrc when needed.
     if [ "$ROOT_FHS_LAYOUT" = true ]; then
         export PATH="$command_link_dir:$PATH"
+
+        if ! echo "$ORIGINAL_PATH" | tr ':' '\n' | grep -q '^/usr/local/bin$'; then
+            if [ -d "/usr/bin" ]; then
+                ln -sf "$HERMES_BIN" "/usr/bin/hermes"
+                log_success "Added compatibility symlink /usr/bin/hermes"
+            fi
+        fi
+
         # Probe a fresh non-login interactive bash the way the user will use it.
         # `bash -i -c` sources ~/.bashrc but NOT ~/.bash_profile or /etc/profile,
         # which is the exact scenario where RHEL root loses /usr/local/bin.
